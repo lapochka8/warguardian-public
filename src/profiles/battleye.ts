@@ -1,5 +1,6 @@
 import { posix, win32 } from 'node:path';
-import type { BattlEyeServerConfig } from '../config';
+import { hostToolGroup } from '../config';
+import type { BattlEyeServerConfig, HostToolSwitches } from '../config';
 import type { BohemiaHostController } from '../games/bohemia-host';
 import {
   bohemiaHostPaths,
@@ -81,6 +82,8 @@ export function bohemiaHostLocations(
 export type BattlEyeProfileOptions = {
   /** Game host management. Without it, host routes are unsupported. */
   host?: BohemiaHostLocations;
+  /** The groups of host tools that are on. Without it, both are. */
+  tools?: HostToolSwitches;
   session?: Omit<BattlEyeSessionOptions, 'endpoint' | 'onMessage'>;
   reconnectMs?: number;
   /** A login quiet for longer is checked with a keep-alive before a write. Default 10 s, 0 always checks. */
@@ -180,6 +183,23 @@ export function createBattlEyeProfile(
       host = null;
     });
     return host;
+  }
+
+  /** Refuse a host action or resource whose group of tools is off here. */
+  function allowTool(name: string): void {
+    const tools = options.tools;
+    if (!tools) return;
+    // The status is shared by both groups.
+    if (name === 'status' && (tools.server || tools.mods)) return;
+    const group = hostToolGroup(name);
+    if (!tools[group])
+      throw new AgentError(
+        400,
+        'unsupported',
+        group === 'mods'
+          ? 'The mod tools are off on this host.'
+          : 'The server tools are off on this host.',
+      );
   }
 
   const probeAfterMs = options.probeAfterMs ?? 10_000;
@@ -377,6 +397,7 @@ export function createBattlEyeProfile(
             } catch {
               throw invalidOperation();
             }
+            allowTool(String((body as { action?: unknown } | null)?.action));
             return jsonResponse(
               200,
               await (await hostController()).execute(body),
@@ -386,6 +407,7 @@ export function createBattlEyeProfile(
             command.method === 'GET' &&
             (bohemiaHostResources as readonly string[]).includes(resource)
           ) {
+            allowTool(resource);
             const query = new URLSearchParams(command.path.split('?')[1] ?? '');
             return jsonResponse(
               200,

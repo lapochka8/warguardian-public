@@ -38,10 +38,34 @@ const versionPattern = /^\d{1,4}\.\d{1,4}\.\d{1,6}(?:-[0-9A-Za-z.-]{1,40})?$/;
  *   installed `<root>\warguardian-agent.exe service`, which runs the version
  *   named in `<state>\current-version`. The service account never writes
  *   the WinSW configuration, which elevated setup reads.
+ * - One folder without a service (`--home`): `<home>/versions/<v>/` beside
+ *   the installed copy. `run` stays as a small parent process and starts
+ *   the version named in `<home>/state/current-version`, again after each
+ *   update. Nothing outside the folder is written.
  */
 export type UpdateLayout =
   | { kind: 'linux'; root: string; version: string }
-  | { kind: 'windows'; root: string; version: string; stateDirectory: string };
+  | { kind: 'windows'; root: string; version: string; stateDirectory: string }
+  | {
+      kind: 'home';
+      root: string;
+      version: string;
+      stateDirectory: string;
+      windows: boolean;
+    };
+
+/** A child of the `--home` parent process carries this in its environment. */
+export const supervisedVariable = 'WARGUARDIAN_AGENT_SUPERVISED';
+
+function usesWindowsPaths(layout: UpdateLayout): boolean {
+  return (
+    layout.kind === 'windows' || (layout.kind === 'home' && layout.windows)
+  );
+}
+
+function binaryName(windows: boolean): string {
+  return windows ? 'warguardian-agent.exe' : 'warguardian-agent';
+}
 
 export function detectLayout(
   execPath: string,
@@ -64,7 +88,7 @@ export function detectLayout(
 }
 
 function layoutPath(layout: UpdateLayout) {
-  return layout.kind === 'windows' ? win32 : posix;
+  return usesWindowsPaths(layout) ? win32 : posix;
 }
 
 export function binaryPath(layout: UpdateLayout, version: string): string {
@@ -73,13 +97,16 @@ export function binaryPath(layout: UpdateLayout, version: string): string {
     layout.root,
     'versions',
     version,
-    layout.kind === 'windows' ? 'warguardian-agent.exe' : 'warguardian-agent',
+    binaryName(usesWindowsPaths(layout)),
   );
 }
 
-/** The Windows version pointer: the version the service runs next. */
+/** The version pointer: the version the launcher runs next. */
 export function versionPointerFile(stateDirectory: string): string {
-  return win32.join(stateDirectory, 'current-version');
+  return (stateDirectory.includes('\\') ? win32 : posix).join(
+    stateDirectory,
+    'current-version',
+  );
 }
 
 export async function readVersionPointer(
@@ -121,22 +148,25 @@ export async function writeVersionPointer(
 }
 
 /**
- * The version the Windows launcher starts instead of itself: the pointer,
- * when it names a newer version than the installed one and that build is a
- * plain file. A newer installer therefore wins over an older self-update.
+ * The version the launcher starts instead of itself: the pointer, when it
+ * names a newer version than the installed one and that build is a plain
+ * file. A newer installer therefore wins over an older self-update.
  */
 export async function selectVersion(options: {
   root: string;
   stateDirectory: string;
   installed: string;
+  /** Defaults to Windows paths, as the Windows service uses. */
+  windows?: boolean;
 }): Promise<{ version: string; binary: string } | null> {
   const version = await readVersionPointer(options.stateDirectory);
   if (!version || compareVersions(version, options.installed) <= 0) return null;
-  const binary = win32.join(
+  const windows = options.windows ?? true;
+  const binary = (windows ? win32 : posix).join(
     options.root,
     'versions',
     version,
-    'warguardian-agent.exe',
+    binaryName(windows),
   );
   const stat = await fs.lstat(binary).catch(() => null);
   return stat?.isFile() ? { version, binary } : null;
@@ -790,10 +820,7 @@ export function createUpdater(options: UpdaterOptions) {
           `.${manifest.version}.${randomBytes(6).toString('hex')}`,
         );
         await fs.mkdir(staging, { recursive: true, mode: 0o755 });
-        const name =
-          options.layout.kind === 'windows'
-            ? 'warguardian-agent.exe'
-            : 'warguardian-agent';
+        const name = binaryName(usesWindowsPaths(options.layout));
         try {
           await downloadArtifact({
             panel: options.panel,
@@ -803,7 +830,7 @@ export function createUpdater(options: UpdaterOptions) {
             destination: path.join(staging, name),
             ...(options.fetcher ? { fetcher: options.fetcher } : {}),
           });
-          if (options.layout.kind === 'linux')
+          if (!usesWindowsPaths(options.layout))
             await fs.chmod(path.join(staging, name), 0o755);
           const final = path.join(versions, manifest.version);
           await fs.rm(final, { recursive: true, force: true });
@@ -848,4 +875,52 @@ export function createUpdater(options: UpdaterOptions) {
       clearTimeout(trialTimer);
     },
   };
+}
+
+/** Restarts of the child within `restartWindowMs` before the parent gives up. */
+export const maximumRestarts = 12;
+export const restartWindowMs = 10 * 60_000;
+
+/**
+ * The parent process of a `--home` install. It starts the selected version,
+ * or the installed copy, and starts the next one when the child ends with
+ * `restartExitCode`. Any other exit code ends the parent with it.
+ */
+export async function supervise(options: {
+  /** The binary to start now: a version from `versions`, or the installed copy. */
+  select: () => Promise<string>;
+  /** Runs the binary and resolves with its exit code, or rejects when it cannot start. */
+  start: (binary: string) => Promise<number>;
+  /** The selected binary could not start. True when a previous version returns. */
+  failed: (binary: string, error: unknown) => Promise<boolean>;
+  log: (message: string) => void;
+  stopping: () => boolean;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}): Promise<number> {
+  const now = options.now ?? Date.now;
+  const sleep =
+    options.sleep ??
+    ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const restarts: number[] = [];
+  for (;;) {
+    const binary = await options.select();
+    let code: number;
+    try {
+      code = await options.start(binary);
+    } catch (error) {
+      if (!(await options.failed(binary, error))) return 1;
+      code = restartExitCode;
+    }
+    if (code !== restartExitCode || options.stopping()) return code;
+    const at = now();
+    restarts.push(at);
+    while (restarts.length && at - restarts[0]! > restartWindowMs)
+      restarts.shift();
+    if (restarts.length > maximumRestarts) {
+      options.log('The Agent restarted too often. Stopping.');
+      return 1;
+    }
+    await sleep(1_000);
+  }
 }

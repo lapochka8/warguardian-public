@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 # Installs the WarGuardian Agent on a Linux host with systemd, or adds one
-# more server to an agent that is already installed.
+# more server to an agent that is already installed. Run without root, it
+# puts the Agent in one folder of this account instead (--home DIR) and
+# sets up no service. --run then starts the Agent in the foreground.
+#
+# For an Arma 3, DayZ or Rust server the installer then asks whether to turn
+# on the server tools and the mod tools, and shows each value of the host
+# settings file to check. --answers FILE takes the answers from a file, for
+# many hosts. --defaults asks nothing and leaves both off.
 #
 #   curl -fsSL https://github.com/lapochka8/warguardian-public/releases/download/agent-v<version>/install.sh |
 #     sudo bash -s -- --panel https://warguardian.app
@@ -60,7 +67,7 @@ fail() {
   exit "${2:-1}"
 }
 
-usage='Usage: install.sh [WG-XXXXX-XXXXX] [--instance ID] [--panel URL] [--code-file FILE] [--allow-blocked]'
+usage='Usage: install.sh [WG-XXXXX-XXXXX] [--instance ID] [--panel URL] [--code-file FILE] [--allow-blocked] [--home DIR] [--run] [--answers FILE] [--defaults]'
 code=''
 if [ "$#" -gt 0 ] && [[ $1 != --* ]]; then
   code=$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')
@@ -69,6 +76,10 @@ fi
 instance=''
 code_file=''
 allow_blocked=0
+user_home=''
+run_after=0
+answers=''
+defaults=0
 panel=${WARGUARDIAN_PANEL:-$default_panel}
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -97,6 +108,28 @@ while [ "$#" -gt 0 ]; do
       allow_blocked=1
       shift
       ;;
+    --home)
+      if [ "$#" -lt 2 ] || [[ $2 != /* ]] || [[ $2 =~ [[:cntrl:]] ]]; then
+        fail 'Pass a full folder path after --home.' 2
+      fi
+      user_home=${2%/}
+      shift 2
+      ;;
+    --run)
+      run_after=1
+      shift
+      ;;
+    --answers)
+      if [ "$#" -lt 2 ] || [ ! -f "$2" ]; then
+        fail 'Pass a file of setup answers after --answers.' 2
+      fi
+      answers=$2
+      shift 2
+      ;;
+    --defaults)
+      defaults=1
+      shift
+      ;;
     *)
       fail "$usage" 2
       ;;
@@ -123,10 +156,25 @@ if ! [[ $release_public_key =~ ^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=$ ]]; then
   fail 'This installer has no release key. Download install.sh from a WarGuardian Agent release.'
 fi
 
+# Without root the installer puts the Agent and its files in one folder of
+# this account: --home DIR, or warguardian-agent in the home folder. It
+# creates no account and no service, and changes nothing outside that folder.
+user_mode=0
 if [ "$(id -u)" -ne 0 ]; then
-  fail 'Run the installer as root, for example with sudo.'
+  user_mode=1
+  if [ -z "$user_home" ]; then
+    if [[ ${HOME:-} != /* ]]; then
+      fail 'Pass --home DIR: a folder this account can write.' 2
+    fi
+    user_home=${HOME%/}/warguardian-agent
+  fi
+  tools='curl sha256sum stat mktemp'
+elif [ -n "$user_home" ] || [ "$run_after" -eq 1 ]; then
+  fail 'Use --home and --run without root. As root the installer sets up the warguardian-agent service.' 2
+else
+  tools='curl sha256sum install useradd runuser setsid realpath stat'
 fi
-for tool in curl sha256sum install useradd runuser setsid realpath stat; do
+for tool in $tools; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     fail "Install $tool first."
   fi
@@ -222,6 +270,72 @@ if [ "$actual" != "$digest" ]; then
 fi
 printf 'Checked the signature and SHA-256 of WarGuardian Agent %s.\n' "$WARGUARDIAN_AGENT_VERSION"
 
+# Messages of the Agent are shown without control characters.
+show_errors() {
+  tr -d '\000-\010\013-\037\177' <"$1" >&2
+}
+# The setup answer is one line of JSON with fixed field names.
+field() {
+  printf '%s' "$outcome" | sed -n "s/.*\"$1\":\\([^,}]*\\).*/\\1/p" | tr -d '"'
+}
+
+if [ "$user_mode" -eq 1 ]; then
+  umask 077
+  if ! mkdir -p -- "$user_home" 2>/dev/null || [ ! -w "$user_home" ]; then
+    fail "This account cannot write $user_home. Pass --home DIR."
+  fi
+  binary=$user_home/warguardian-agent
+  cp -- "$work/warguardian-agent" "$binary.new"
+  chmod 0755 -- "$binary.new"
+  setup=(enroll --code-stdin --panel "$WARGUARDIAN_PANEL" --json)
+  if [ -n "$instance" ]; then
+    setup+=(--instance "$instance")
+  fi
+  # Setup runs the new file. It replaces the earlier one only after it succeeds.
+  if ! outcome=$(printf '%s\n' "$code" |
+    WARGUARDIAN_AGENT_HOME=$user_home "$binary.new" "${setup[@]}" 2>"$work/setup-errors"); then
+    show_errors "$work/setup-errors"
+    rm -f -- "$binary.new"
+    fail 'Setup did not finish. Create a new code in WarGuardian and run the installer again.'
+  fi
+  show_errors "$work/setup-errors"
+  mv -f -- "$binary.new" "$binary"
+  server_id=$(field serverId)
+  profile=$(field profile)
+  missing=$(printf '%s' "$outcome" | sed -n 's/.*"missing":\[\([^]]*\)\].*/\1/p' | tr -d '"' | sed 's/,/, /g')
+  if ! [[ $server_id =~ ^[a-z0-9-]{1,32}$ ]] || ! [[ $profile =~ ^[a-z0-9-]{1,32}$ ]]; then
+    fail 'The agent sent an unreadable setup answer.'
+  fi
+  printf 'Set up %s (%s).\n' "$server_id" "$profile"
+  if [ -n "$missing" ]; then
+    printf 'Add %s for %s in %s.\n' "$missing" "$server_id" "$user_home/agent.json"
+  fi
+  # The server tools and the mod tools: answers from a file, questions in the
+  # terminal, or both off with --defaults or without a terminal.
+  if [ "$profile" = battleye ] || [ "$profile" = rust ]; then
+    guide=(setup --server "$server_id")
+    guide_input=/dev/null
+    if [ -n "$answers" ]; then
+      guide+=(--answers "$answers")
+    elif [ "$defaults" -eq 1 ] || ! (: </dev/tty) 2>/dev/null; then
+      guide+=(--defaults)
+    else
+      guide_input=/dev/tty
+    fi
+    if ! WARGUARDIAN_AGENT_HOME=$user_home "$binary" "${guide[@]}" <"$guide_input"; then
+      printf 'The game host tools were not set up. Run: %s setup --home %s\n' "$binary" "$user_home" >&2
+    fi
+  fi
+  printf 'WarGuardian Agent %s is in %s. It updates itself there while it runs.\n' \
+    "$WARGUARDIAN_AGENT_VERSION" "$user_home"
+  if [ "$run_after" -eq 1 ]; then
+    rm -rf -- "$work"
+    exec "$binary" run --home "$user_home"
+  fi
+  printf 'Start it with: %s run --home %s\n' "$binary" "$user_home"
+  exit 0
+fi
+
 if [ ! -d "$systemd_runtime" ] || ! command -v systemctl >/dev/null 2>&1; then
   fail 'The WarGuardian Agent needs systemd.'
 fi
@@ -250,10 +364,6 @@ fi
 # terminal of root's to type into.
 as_agent() {
   setsid --wait runuser -u "$agent_user" -- "$@"
-}
-# Their messages are shown without control characters.
-show_errors() {
-  tr -d '\000-\010\013-\037\177' <"$1" >&2
 }
 
 # The version the service runs now, if any. `current` changes only after
@@ -373,10 +483,6 @@ if ! outcome=$(printf '%s\n' "$code" | as_agent "$setup_binary" "${setup[@]}" 2>
 fi
 show_errors "$work/setup-errors"
 
-# The setup answer is one line of JSON with fixed field names.
-field() {
-  printf '%s' "$outcome" | sed -n "s/.*\"$1\":\\([^,}]*\\).*/\\1/p" | tr -d '"'
-}
 server_id=$(field serverId)
 profile=$(field profile)
 service_servers=$(field serviceServers)
@@ -385,6 +491,54 @@ missing=$(printf '%s' "$outcome" | sed -n 's/.*"missing":\[\([^]]*\)\].*/\1/p' |
 if ! [[ $server_id =~ ^[a-z0-9-]{1,32}$ ]] || ! [[ $service_servers =~ ^[0-9]{1,3}$ ]] ||
   ! [[ $chosen =~ ^[a-z0-9-]{0,64}$ ]]; then
   fail 'The agent sent an unreadable setup answer.'
+fi
+# The server tools and the mod tools. The answers come from --answers FILE,
+# or root's verified copy asks them in the terminal and changes nothing. The
+# Agent then applies them as its account in its setup folder, and root copies
+# the host settings file beside the configuration below. With --defaults or
+# without a terminal nothing is asked and nothing changes.
+host_file=$config_dir/hosts/$server_id.json
+guided=0
+if [ "$profile" = battleye ] || [ "$profile" = rust ]; then
+  if [ -n "$answers" ]; then
+    install -m 0640 -o root -g "$agent_user" "$answers" "$found/answers.json"
+    guided=1
+  elif [ "$defaults" -eq 0 ] && [ "$switch_version" -eq 1 ] && (: </dev/tty) 2>/dev/null; then
+    ask=(setup --ask-only --profile "$profile" --save-answers "$work/answers.json")
+    if [ -n "$chosen" ]; then
+      ask+=(--instance "$chosen")
+    fi
+    if [ "$discovered" -eq 1 ]; then
+      ask+=(--discovered "$work/discovery.json")
+    fi
+    if [ -f "$host_file" ] && [ ! -L "$host_file" ]; then
+      ask+=(--current "$host_file")
+    fi
+    if "$runner/warguardian-agent" "${ask[@]}" </dev/tty && [ -s "$work/answers.json" ]; then
+      install -m 0640 -o root -g "$agent_user" "$work/answers.json" "$found/answers.json"
+      guided=1
+    else
+      printf 'The game host tools were not set up.\n' >&2
+    fi
+  fi
+fi
+if [ "$guided" -eq 1 ]; then
+  # The saved host settings keep the options that setup does not ask for.
+  if [ -f "$host_file" ] && [ ! -L "$host_file" ]; then
+    as_agent /bin/sh -c 'umask 077; mkdir -p -- "$1"; cat >"$1/$2"' sh \
+      "$stage/hosts" "$server_id.json" <"$host_file"
+  fi
+  step=(setup --server "$server_id" --config "$stage/agent.json" --answers "$found/answers.json")
+  if [ "$discovered" -eq 1 ]; then
+    step+=(--discovered "$found/discovery.json")
+  fi
+  if as_agent "$setup_binary" "${step[@]}" </dev/null >"$work/guide" 2>"$work/setup-errors"; then
+    as_agent head -c 65536 -- "$stage/hosts/$server_id.json" </dev/null >"$work/host.json" 2>/dev/null || true
+  else
+    guided=0
+    show_errors "$work/setup-errors"
+    printf 'The game host tools were not set up.\n' >&2
+  fi
 fi
 as_agent head -c 1048576 -- "$stage/agent.json" </dev/null >"$work/agent.json"
 if [ ! -s "$work/agent.json" ]; then
@@ -424,6 +578,17 @@ fi
 ln -sfn "$install_root/current/warguardian-agent" "$bin_link"
 install -m 0640 -o root -g "$agent_user" "$work/agent.json" "$config_dir/.agent.json.new"
 mv -f "$config_dir/.agent.json.new" "$config_file"
+# The host settings that setup checked or the answers named.
+if [ "$guided" -eq 1 ] && [ -s "$work/host.json" ]; then
+  if [ -L "$host_file" ]; then
+    fail "$host_file must be a file."
+  fi
+  install -d -m 0755 -o root -g root "$config_dir/hosts"
+  install -m 0640 -o root -g "$agent_user" "$work/host.json" "$config_dir/hosts/.$server_id.json.new"
+  mv -f "$config_dir/hosts/.$server_id.json.new" "$host_file"
+  printf 'Wrote %s. Give %s write access to the server folder before you use the game host tools.\n' \
+    "$host_file" "$agent_user"
+fi
 if [ "${#first_seen[@]}" -gt 0 ]; then
   for listed in "${!first_seen[@]}"; do
     printf '%s %s\n' "$listed" "${first_seen[$listed]}"
