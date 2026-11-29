@@ -18,11 +18,32 @@ export type AgentLocations = {
   stateDirectory: string;
 };
 
-/** Default file locations. Linux: `/etc/warguardian`. Windows: `%ProgramData%\WarGuardian`. */
+/** Names one folder for the settings and the state, for a host without root. */
+export const agentHomeVariable = 'WARGUARDIAN_AGENT_HOME';
+
+/**
+ * File locations. `WARGUARDIAN_AGENT_HOME` puts `agent.json` and `state` in
+ * one folder. Otherwise Linux uses `/etc/warguardian` and
+ * `/var/lib/warguardian-agent`, and Windows `%ProgramData%\WarGuardian`.
+ */
 export function agentLocations(
   platform: NodeJS.Platform = process.platform,
   env: Record<string, string | undefined> = process.env,
 ): AgentLocations {
+  const home = env[agentHomeVariable]?.trim();
+  if (home) {
+    const path = platform === 'win32' ? win32 : posix;
+    if (!path.isAbsolute(home) || home.length > 1024 || home.includes('\0'))
+      throw new AgentError(
+        400,
+        'not-configured',
+        `${agentHomeVariable} must be an absolute path.`,
+      );
+    return {
+      configFile: path.join(home, 'agent.json'),
+      stateDirectory: path.join(home, 'state'),
+    };
+  }
   if (platform === 'win32') {
     const base = win32.join(
       env.ProgramData || 'C:\\ProgramData',
@@ -130,6 +151,26 @@ const serverFields = {
     .optional(),
 };
 
+/**
+ * The two groups of game host tools of an Arma 3, DayZ or Rust server.
+ * `server`: start, stop, restart, update, the config file, logs, backups
+ * and wipes. `mods`: Workshop mods, or Rust plugins and their framework. A
+ * group runs only when it is on here and the host settings file exists. An
+ * entry saved before this field has both on.
+ */
+export const hostToolSwitches = z
+  .object({
+    server: z.boolean().default(true),
+    mods: z.boolean().default(true),
+  })
+  .strict();
+export type HostToolSwitches = z.infer<typeof hostToolSwitches>;
+
+/** The group a host action or resource belongs to. */
+export function hostToolGroup(name: string): keyof HostToolSwitches {
+  return /mod|plugin|framework/.test(name) ? 'mods' : 'server';
+}
+
 export const wardogsServerConfig = z
   .object({
     ...serverFields,
@@ -174,6 +215,7 @@ export const battleyeServerConfig = z
     rconPort: port.optional(),
     /** The server profile directory with `.rpt` logs, for Steam IDs. */
     logDirectory: absolutePath.optional(),
+    tools: hostToolSwitches.optional(),
   })
   .strict();
 
@@ -206,6 +248,7 @@ export const rustServerConfig = z
       .optional(),
     /** `server/<identity>/cfg/server.cfg` with `rcon.password`. */
     serverConfig: absolutePath.optional(),
+    tools: hostToolSwitches.optional(),
   })
   .strict();
 

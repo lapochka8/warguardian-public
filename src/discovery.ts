@@ -55,6 +55,11 @@ export type DiscoveredInstance = {
    */
   rejected?: true;
   settings: Record<string, unknown>;
+  /**
+   * What the process says about its installation, for the host settings
+   * file that setup offers. It stays on this host.
+   */
+  host?: Record<string, string | number>;
   /** The game process, so the installer can check who owns its files. */
   pid?: number;
 };
@@ -74,6 +79,9 @@ export const discoveredInstances = z
       rconFiles: z.array(z.string().max(4_096)).max(8).optional(),
       rejected: z.literal(true).optional(),
       settings: z.record(z.string(), z.unknown()),
+      host: z
+        .record(z.string(), z.union([z.string().max(4_096), z.number()]))
+        .optional(),
       pid: z.number().int().positive().optional(),
     }),
   )
@@ -606,6 +614,10 @@ export async function inspectProcess(
     else if (!file && !problem) problem = 'BEServer_x64.cfg was not found.';
     const found = settings as { port?: number; password?: string };
     const gamePort = port(argumentValue(entry.argv, '-port'));
+    const serverConfig = absolute(
+      argumentValue(entry.argv, '-config'),
+      workingDirectory,
+    );
     return {
       // BattlEye renames its file on every server start, so the ID follows
       // the folder and stays the same across restarts.
@@ -631,6 +643,18 @@ export async function inspectProcess(
         ...(file ? { battleyeConfig: path.dirname(file) } : {}),
         ...(profiles && !rejection ? { logDirectory: profiles } : {}),
       },
+      // The executable the system reports, never one from the launch line.
+      ...(gameFolder
+        ? {
+            host: {
+              executable: path.normalize(entry.executable!),
+              serverDirectory: gameFolder,
+              ...(serverConfig ? { config: serverConfig } : {}),
+              ...(profiles ? { profiles } : {}),
+              ...(gamePort ? { port: gamePort } : {}),
+            },
+          }
+        : {}),
     };
   }
 
@@ -705,6 +729,17 @@ export async function inspectProcess(
             ? { rconPassword: linePassword }
             : {}),
       },
+      ...(gameFolder
+        ? {
+            host: {
+              executable: path.normalize(entry.executable!),
+              serverDirectory: gameFolder,
+              ...(identity && /^[A-Za-z0-9_.-]{1,64}$/.test(identity)
+                ? { identity }
+                : {}),
+            },
+          }
+        : {}),
     };
   }
 

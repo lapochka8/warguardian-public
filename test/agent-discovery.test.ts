@@ -851,6 +851,15 @@ void test('discovery reads the RCON settings of a Rust server from the server.cf
       rconPort: 28216,
       serverConfig: file,
     });
+    // What `host-tools on` writes the host settings file from.
+    assert.deepEqual(found?.host, {
+      executable: join(
+        game,
+        process.platform === 'win32' ? 'RustDedicated.exe' : 'RustDedicated',
+      ),
+      serverDirectory: game,
+      identity: 'main',
+    });
 
     // Another account's process gets nothing from the file.
     const other = await rust(stranger);

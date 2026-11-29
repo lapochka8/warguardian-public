@@ -4,7 +4,8 @@ import {
   type RustHostResource,
 } from '../../vendor/games/rust-host';
 import { rustPermissionLines } from '../../vendor/games/rust-permissions';
-import type { RustServerConfig } from '../config';
+import { hostToolGroup } from '../config';
+import type { HostToolSwitches, RustServerConfig } from '../config';
 import type { RustHostController } from '../games/rust-host';
 import { AgentError } from '../errors';
 import { ReplyMissing } from '../games/battleye-session';
@@ -59,6 +60,8 @@ export type RustHostLocations = {
 export type RustProfileOptions = {
   /** Game host management. Without it, host routes are unsupported. */
   host?: RustHostLocations;
+  /** The groups of host tools that are on. Without it, both are. */
+  tools?: HostToolSwitches;
   session?: Omit<
     RustWebRconSessionOptions,
     'endpoint' | 'onMessage' | 'onOpen'
@@ -173,6 +176,23 @@ export function createRustProfile(
   });
   let reconnect: NodeJS.Timeout | undefined;
   let host: Promise<RustHostController> | null = null;
+
+  /** Refuse a host action or resource whose group of tools is off here. */
+  function allowTool(name: string): void {
+    const tools = options.tools;
+    if (!tools) return;
+    // The status is shared by both groups.
+    if (name === 'status' && (tools.server || tools.mods)) return;
+    const group = hostToolGroup(name);
+    if (!tools[group])
+      throw new AgentError(
+        400,
+        'unsupported',
+        group === 'mods'
+          ? 'The mod tools are off on this host.'
+          : 'The server tools are off on this host.',
+      );
+  }
 
   /** The host controller, created on first use from the settings file. */
   function hostController(): Promise<RustHostController> {
@@ -564,6 +584,7 @@ export function createRustProfile(
             } catch {
               throw invalidOperation();
             }
+            allowTool(String((body as { action?: unknown } | null)?.action));
             return jsonResponse(
               200,
               await (await hostController()).execute(body),
@@ -572,7 +593,8 @@ export function createRustProfile(
           if (
             command.method === 'GET' &&
             (rustHostResources as readonly string[]).includes(resource)
-          )
+          ) {
+            allowTool(resource);
             return jsonResponse(
               200,
               await (
@@ -582,6 +604,7 @@ export function createRustProfile(
                 new URLSearchParams(command.path.split('?')[1] ?? ''),
               ),
             );
+          }
           return unsupportedRoute();
         }
         if (command.method === 'GET' && path === nativePaths.identity) {

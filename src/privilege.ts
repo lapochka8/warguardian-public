@@ -100,14 +100,17 @@ export function harmlessCommand(command: string | undefined): boolean {
 
 /**
  * Why a privileged process may not run this command, or null. The service
- * never runs privileged. On Linux, root runs only `discover` from a
- * root-owned copy, as install.sh does with `--output`. On Windows, the
+ * never runs privileged. On Linux, root runs only `discover` and the
+ * questions of `setup --ask-only` from a root-owned copy, as install.sh
+ * does. On Windows, the
  * installer runs `enroll`, `access` and `discover` from its own copy.
  */
 export function privilegeProblem(options: {
   platform: NodeJS.Platform;
   command: string | undefined;
   trusted: boolean;
+  /** `setup --ask-only`: it asks and saves answers, and changes nothing else. */
+  questionsOnly?: boolean;
 }): string | null {
   const { command, trusted } = options;
   if (harmlessCommand(command)) return null;
@@ -125,9 +128,9 @@ export function privilegeProblem(options: {
   }
   if (service)
     return 'Do not run the WarGuardian Agent as root. The warguardian-agent service runs it.';
-  if (command === 'discover')
+  if (command === 'discover' || (command === 'setup' && options.questionsOnly))
     return trusted
       ? null
-      : 'Run discover as root only from a root-owned copy of the agent.';
+      : `Run ${command} as root only from a root-owned copy of the agent.`;
   return `Do not run warguardian-agent as root. Run: sudo -u warguardian-agent warguardian-agent ${command}`;
 }

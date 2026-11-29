@@ -34,8 +34,12 @@ import {
   downloadArtifact,
   fetchUpdate,
   healthDeadlineMs,
+  maximumRestarts,
   readUpdateState,
+  restartExitCode,
+  selectVersion,
   startupDecision,
+  supervise,
   switchVersion,
   updateStateFile,
   writeUpdateState,
@@ -380,15 +384,29 @@ async function linuxLayout(directory: string): Promise<UpdateLayout> {
   return layout;
 }
 
-async function selfUpdateFlow(kind: 'windows' | 'linux') {
+/** One folder without a service: versions beside the state folder. */
+async function homeLayout(directory: string): Promise<UpdateLayout> {
+  await mkdir(join(directory, 'versions', '1.1.0'), { recursive: true });
+  return {
+    kind: 'home',
+    root: directory,
+    version: '1.1.0',
+    stateDirectory: join(directory, 'state'),
+    windows: onWindows,
+  };
+}
+
+const onWindows = process.platform === 'win32';
+
+async function selfUpdateFlow(kind: 'windows' | 'linux' | 'home') {
   const release = releaseKey();
   const manifest = manifestKey();
   const bytes = Buffer.from('agent 1.2.0');
-  const target = kind === 'windows' ? 'win-x64' : 'linux-x64';
-  const file =
-    kind === 'windows'
-      ? 'warguardian-agent-win-x64.exe'
-      : 'warguardian-agent-linux-x64';
+  const windows = kind === 'windows' || (kind === 'home' && onWindows);
+  const target = windows ? 'win-x64' : 'linux-x64';
+  const file = windows
+    ? 'warguardian-agent-win-x64.exe'
+    : 'warguardian-agent-linux-x64';
   const path = `/downloads/agent/1.2.0/${file}`;
   const fetcher = fakeFetch({
     '/api/agent/v1/update': () =>
@@ -408,7 +426,9 @@ async function selfUpdateFlow(kind: 'windows' | 'linux') {
     const layout =
       kind === 'windows'
         ? await windowsLayout(directory)
-        : await linuxLayout(directory);
+        : kind === 'home'
+          ? await homeLayout(directory)
+          : await linuxLayout(directory);
     const state = join(directory, 'state');
     let clock = Date.now();
     let restarts = 0;
@@ -473,7 +493,7 @@ async function selfUpdateFlow(kind: 'windows' | 'linux') {
 
     // The previous version starts, removes the rolled-back build and an old
     // staging folder, and keeps itself.
-    const staging = (kind === 'windows' ? win32 : posix).join(
+    const staging = (windows ? win32 : posix).join(
       layout.root,
       'versions',
       '.1.3.0.abcdef',
@@ -488,11 +508,7 @@ async function selfUpdateFlow(kind: 'windows' | 'linux') {
     assert.equal(await exists(staging), false);
     assert.equal(
       await exists(
-        (kind === 'windows' ? win32 : posix).join(
-          layout.root,
-          'versions',
-          '1.1.0',
-        ),
+        (windows ? win32 : posix).join(layout.root, 'versions', '1.1.0'),
       ),
       true,
     );
@@ -511,7 +527,120 @@ async function selfUpdateFlow(kind: 'windows' | 'linux') {
   });
 }
 
-const onWindows = process.platform === 'win32';
+void test('an install in one folder updates itself through the version pointer', () =>
+  selfUpdateFlow('home'));
+
+void test('the parent of a one-folder install starts the selected version after each update', async () => {
+  await withDirectory(async (directory) => {
+    const state = join(directory, 'state');
+    const select = async () =>
+      (
+        await selectVersion({
+          root: directory,
+          stateDirectory: state,
+          installed: '1.1.0',
+          windows: onWindows,
+        })
+      )?.binary ?? 'installed';
+    const layout = await homeLayout(directory);
+    const started: string[] = [];
+    const codes = [restartExitCode, restartExitCode, 0];
+    const code = await supervise({
+      select,
+      start: async (binary) => {
+        started.push(binary);
+        // The first child installs 1.2.0. The second returns to 1.1.0.
+        if (started.length === 1) {
+          await mkdir(join(directory, 'versions', '1.2.0'), {
+            recursive: true,
+          });
+          await writeFile(binaryPath(layout, '1.2.0'), 'agent 1.2.0');
+          await switchVersion(layout, '1.2.0');
+        } else if (started.length === 2) await switchVersion(layout, '1.1.0');
+        return codes.shift()!;
+      },
+      failed: async () => false,
+      log: () => undefined,
+      stopping: () => false,
+      sleep: async () => undefined,
+    });
+    assert.equal(code, 0);
+    assert.deepEqual(started, [
+      'installed',
+      binaryPath(layout, '1.2.0'),
+      'installed',
+    ]);
+  });
+});
+
+void test('the parent ends with the exit code of its child, on a stop, and after too many restarts', async () => {
+  const base = {
+    select: async () => 'agent',
+    failed: async () => false,
+    log: () => undefined,
+    sleep: async () => undefined,
+  };
+  assert.equal(
+    await supervise({ ...base, start: async () => 78, stopping: () => false }),
+    78,
+  );
+  let starts = 0;
+  assert.equal(
+    await supervise({
+      ...base,
+      start: async () => {
+        starts += 1;
+        return restartExitCode;
+      },
+      stopping: () => true,
+    }),
+    restartExitCode,
+  );
+  assert.equal(starts, 1);
+  starts = 0;
+  const logged: string[] = [];
+  assert.equal(
+    await supervise({
+      ...base,
+      log: (message) => logged.push(message),
+      start: async () => {
+        starts += 1;
+        return restartExitCode;
+      },
+      stopping: () => false,
+      now: () => 1_000,
+    }),
+    1,
+  );
+  assert.equal(starts, maximumRestarts + 1);
+  assert.equal(logged.length, 1);
+  // A version that cannot start returns to the previous one, or ends the parent.
+  starts = 0;
+  assert.equal(
+    await supervise({
+      ...base,
+      start: async () => {
+        starts += 1;
+        if (starts === 1) throw new Error('ENOENT');
+        return 0;
+      },
+      failed: async () => true,
+      stopping: () => false,
+    }),
+    0,
+  );
+  assert.equal(starts, 2);
+  assert.equal(
+    await supervise({
+      ...base,
+      start: async () => {
+        throw new Error('ENOENT');
+      },
+      stopping: () => false,
+    }),
+    1,
+  );
+});
 
 void test(
   'Windows self-update switches the version pointer, commits when healthy and rolls back otherwise',

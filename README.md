@@ -111,6 +111,243 @@ way is closed to the account, the installer names each file or folder that
 needs a change. BattlEye renames its file while the server runs, so the
 account must also be able to list the BattlEye folder.
 
+## Run without root, for example in a container
+
+The Agent does not need root. On a host without root, or with a read-only
+`/etc`, `/opt` and `/var`, run the installer as the account that runs the
+game server, without `sudo`:
+
+```sh
+curl -fsSL https://github.com/lapochka8/warguardian-public/releases/download/agent-v<version>/install.sh |
+  bash -s -- --home /srv/warguardian
+```
+
+The installer checks the download as it does with root. It then puts the
+Agent, `agent.json`, `hosts/` and `state/` in the `--home` folder and sets
+the server up with the code. It creates no account and no service, and
+changes nothing outside that folder. Without `--home` it uses
+`warguardian-agent` in the home folder of the account.
+
+Start the Agent with the command the installer prints:
+
+```sh
+/srv/warguardian/warguardian-agent run --home /srv/warguardian
+```
+
+| Option             | Use                                                         |
+| ------------------ | ----------------------------------------------------------- |
+| `--home DIR`       | The folder for the Agent and its files.                     |
+| `--code-file FILE` | Reads the setup code from a file when there is no terminal. |
+| `--answers FILE`   | Takes the setup answers from a file. Nothing is asked.      |
+| `--defaults`       | Asks nothing and leaves the server and mod tools off.       |
+| `--run`            | Starts the Agent in the foreground when setup has finished. |
+
+`warguardian-agent config --home DIR` shows the files in use and what is on
+for each server.
+
+The Agent must see the game server process and read its RCON file, so run
+it in the same container as the game or share the process namespace and the
+game files with it. It logs to standard output and opens no port.
+
+Installed this way the Agent still updates itself. `run` stays as a small
+parent process and starts the Agent as its child. A signed update is saved
+in `versions/` inside the folder, the child ends, and the parent starts the
+new version. A version that does not report healthy within two minutes is
+replaced by the previous one. Nothing outside the folder is written.
+`"update": { "enabled": false }` in `agent.json` turns this off.
+
+On Windows, without an administrator, run `warguardian-agent-win-x64.exe`
+from the release the same way:
+
+```bat
+warguardian-agent-win-x64.exe setup --home C:\servers\warguardian
+warguardian-agent-win-x64.exe run --home C:\servers\warguardian
+```
+
+## Guided setup
+
+`warguardian-agent setup` walks through the setup in the terminal. The
+installers run it for you. Run it again at any time to change the answers.
+
+```text
+WarGuardian Agent 1.2.0 setup
+Settings: /srv/warguardian/agent.json
+
+Connect this host
+  WarGuardian address [https://warguardian.app]:
+  Setup code from the setup card (hidden):
+  Set up server-0123456789abcdef01234567 (rust).
+
+Server tools
+  Start, stop, restart and update the server, edit server.cfg, read its logs, keep backups and wipe.
+  Turn on the server tools? [y/N] y
+
+Mod tools
+  Install Oxide or Carbon, install, update and remove plugins, and edit plugin settings.
+  Turn on the mod tools? [y/N] n
+
+Game files
+  Opening the host settings in nano. Save and close it to continue.
+```
+
+With a group of tools on, setup opens the host settings file in your editor,
+filled with what the running game server shows and what the file already
+holds:
+
+```jsonc
+// Check each value, then save and close the editor.
+// Lines that start with // are ignored.
+{
+  // Server executable (RustDedicated).
+  "executable": "/srv/rust/RustDedicated",
+  // Server folder.
+  "serverDirectory": "/srv/rust",
+  // Server identity (folder name below server/).
+  "identity": "main",
+  // SteamCMD executable, for game updates (optional).
+  "steamcmd": "",
+  // Start the server again when it ends by itself.
+  "autoRestart": false,
+}
+```
+
+Setup checks the file when the editor closes. It names each value that is
+missing or not a full path and offers to open the file again. Nothing is
+saved until the file is correct.
+
+The editor is `VISUAL` or `EDITOR`, else nano, vim or vi on Linux and
+Notepad on Windows. Without an editor, or with `--no-editor`, setup asks for
+each value in the terminal: Enter keeps the value shown.
+
+- The server tools and the mod tools are separate, and both are off until
+  you turn them on. With both off the Agent manages RCON only and changes
+  no game file.
+- A value that is needed and was not found is marked `Needed.` and must be
+  filled in. An optional value left empty is removed from the file.
+- Setup writes the two switches to `agent.json` and the values to
+  `hosts/<server>.json`. Options it does not ask for, such as
+  `launchArguments`, stay in the file. Restart the Agent afterwards.
+- With root, the installer asks the same questions and writes the file in
+  `/etc/warguardian/hosts`. The `warguardian-agent` account still needs
+  write access to the server folder, which the installer does not grant.
+
+| Option                | Use                                               |
+| --------------------- | ------------------------------------------------- |
+| `--server ID`         | The server to set up, when several are set up.    |
+| `--answers FILE`      | Takes the answers from a file. Nothing is asked.  |
+| `--save-answers FILE` | Writes the answers to a file for other hosts.     |
+| `--defaults`          | Asks nothing and leaves both groups of tools off. |
+| `--no-editor`         | Asks for each value instead of opening an editor. |
+| `--code-stdin`        | Reads a setup code from standard input first.     |
+
+## Set up many hosts
+
+Answer the questions once and save them, then use the file on every other
+host. The file holds no setup code, password or key.
+
+```sh
+warguardian-agent setup --save-answers answers.json
+```
+
+```json
+{
+  "v": 1,
+  "serverTools": true,
+  "modTools": false,
+  "host": {
+    "executable": "/srv/rust/RustDedicated",
+    "serverDirectory": "/srv/rust",
+    "identity": "main"
+  }
+}
+```
+
+A value that `host` does not name comes from the running game server of
+each host, so one file serves hosts with different folders when you leave
+`host` out. On each host, with a new setup code in a file that only its
+owner can read:
+
+```sh
+curl -fsSL https://github.com/lapochka8/warguardian-public/releases/download/agent-v<version>/install.sh |
+  bash -s -- --home /srv/warguardian --code-file /srv/code --answers /srv/answers.json --run
+```
+
+Setup stops without a change when a needed value is missing or is not a
+full path, and names the value.
+
+## Settings
+
+| Setting                          | Where           | Default        | Use                                                                    |
+| -------------------------------- | --------------- | -------------- | ---------------------------------------------------------------------- |
+| `--home DIR`                     | Command line    | System folders | One folder for `agent.json`, `hosts/` and `state/`.                    |
+| `WARGUARDIAN_AGENT_HOME`         | Environment     | System folders | The same as `--home`.                                                  |
+| `--config FILE`                  | Command line    | `agent.json`   | Another settings file. Host settings are read from `hosts/` beside it. |
+| `"update": { "enabled": false }` | `agent.json`    | On             | Stops self-updates and the notice of a newer version.                  |
+| `"tools": { "server": false }`   | Server entry    | Set by setup   | Turns the server tools of that server off.                             |
+| `"tools": { "mods": false }`     | Server entry    | Set by setup   | Turns the mod tools of that server off.                                |
+| `hosts/<server>.json`            | Settings folder | Absent         | The game files of that Arma 3, DayZ or Rust server.                    |
+
+A group of tools runs for a server only when it is on and the host settings
+file exists. A server entry saved by an earlier Agent has no `tools` and
+keeps both groups on, as before.
+
+| Group        | Arma 3 and DayZ                                    | Rust                                                            |
+| ------------ | -------------------------------------------------- | --------------------------------------------------------------- |
+| Server tools | Start, stop, restart, config file, logs, backups   | Start, stop, restart, update, `server.cfg`, logs, backups, wipe |
+| Mod tools    | Workshop downloads, the mod list, apply and revert | Oxide or Carbon, plugins and plugin settings                    |
+
+## The settings file
+
+Setup writes `agent.json`. You edit it only to add what setup could not
+find. Restart the Agent after a change. The first
+server sits at the top of the file and further servers in `servers`.
+
+```json
+{
+  "v": 2,
+  "panel": "https://warguardian.app",
+  "serverId": "server-0123456789abcdef01234567",
+  "secret": "wga_...",
+  "profile": "rust",
+  "game": "rust",
+  "instance": "rust-0123456789",
+  "serverConfig": "/srv/rust/server/main/cfg/server.cfg",
+  "tools": { "server": true, "mods": false },
+  "update": { "enabled": true }
+}
+```
+
+| Field      | Use                                                                |
+| ---------- | ------------------------------------------------------------------ |
+| `v`        | The file version, always `2`.                                      |
+| `panel`    | Your WarGuardian address.                                          |
+| `serverId` | The server in WarGuardian. Setup writes it.                        |
+| `secret`   | The key of this server. Setup writes it. Keep it private.          |
+| `profile`  | `battleye` (Arma 3, DayZ), `rust`, `arma-reforger` or `wardogs`.   |
+| `game`     | `arma3`, `dayz` or `rust`.                                         |
+| `instance` | The local game server that setup found.                            |
+| `servers`  | Further servers on this host, each with the server fields above.   |
+| `update`   | `{ "enabled": false }` stops self-updates.                         |
+| `tools`    | The server tools and the mod tools of this server, each on or off. |
+
+Where the Agent finds RCON:
+
+| Game         | Field            | Use                                                                |
+| ------------ | ---------------- | ------------------------------------------------------------------ |
+| Arma 3, DayZ | `battleyeConfig` | `BEServer_x64.cfg`, or the BattlEye folder that holds it.          |
+| Arma 3, DayZ | `logDirectory`   | The profiles folder with the `.rpt` logs, for Steam IDs.           |
+| Rust         | `serverConfig`   | The `server.cfg` with `rcon.password` and `rcon.port`.             |
+| Rust         | `rconPassword`   | The password, when it is not in `server.cfg`.                      |
+| All three    | `rconHost`       | An address of this host, when RCON does not listen on `127.0.0.1`. |
+| All three    | `rconPort`       | The port, when the game file does not name it.                     |
+
+The Agent reads the password from the game file at each login and never
+sends it to WarGuardian. A field the file does not accept stops the Agent
+with a message about that field.
+
+The host settings files are described under
+[Arma 3 and DayZ hosts](#arma-3-and-dayz-hosts) and [Rust hosts](#rust-hosts).
+
 ## Install on Windows
 
 1. Download `WarGuardianAgentSetup-<version>.exe` from the
@@ -179,8 +416,9 @@ server.
 
 ## Arma 3 and DayZ hosts
 
-The game host tools are off until you write a host settings file for the
+The game host tools are off until a host settings file exists for the
 server. Without it, the Agent manages RCON only.
+[Guided setup](#guided-setup) writes the file for you.
 
 | Item          | Linux                                  | Windows                                          |
 | ------------- | -------------------------------------- | ------------------------------------------------ |
@@ -237,9 +475,9 @@ that list again and restarts the server if it was running.
 
 ## Rust hosts
 
-The game host tools are off until you write a host settings file for the
+The game host tools are off until a host settings file exists for the
 server, in the `hosts` folder named above. Without it, the Agent manages RCON
-only.
+only. [Guided setup](#guided-setup) writes the file for you.
 
 ```json
 {
@@ -293,16 +531,21 @@ run the executable and SteamCMD. The installer does not grant this access.
 | State    | `/var/lib/warguardian-agent`      | `C:\ProgramData\WarGuardian\state`      |
 | Logs     | `journalctl -u warguardian-agent` | `C:\ProgramData\WarGuardian\logs`       |
 
+With `WARGUARDIAN_AGENT_HOME` set, the settings are `agent.json` and
+`hosts/<server>.json` in that folder, and the state is its `state` folder.
+
 ## Commands
 
-| Command                                   | Use                                              |
-| ----------------------------------------- | ------------------------------------------------ |
-| `warguardian-agent run`                   | Run the servers set up on this host.             |
-| `warguardian-agent enroll --code-stdin`   | Set up a server with a one-time code on stdin.   |
-| `warguardian-agent enroll WG-XXXXX-XXXXX` | Set up a server with a code on the command line. |
-| `warguardian-agent discover`              | List the game servers the Agent finds.           |
-| `warguardian-agent access`                | List the RCON files the Agent reads.             |
-| `warguardian-agent version`               | Show the version.                                |
+| Command                                   | Use                                               |
+| ----------------------------------------- | ------------------------------------------------- |
+| `warguardian-agent run`                   | Run the servers set up on this host.              |
+| `warguardian-agent enroll --code-stdin`   | Set up a server with a one-time code on stdin.    |
+| `warguardian-agent enroll WG-XXXXX-XXXXX` | Set up a server with a code on the command line.  |
+| `warguardian-agent discover`              | List the game servers the Agent finds.            |
+| `warguardian-agent access`                | List the RCON files the Agent reads.              |
+| `warguardian-agent config`                | Show the files in use and what is on.             |
+| `warguardian-agent setup`                 | Walk through the setup of a server and its tools. |
+| `warguardian-agent version`               | Show the version.                                 |
 
 The Agent does not run as root or as an administrator. Only `version`,
 `help` and the steps its installers run are allowed there.

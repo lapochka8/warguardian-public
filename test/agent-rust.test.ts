@@ -482,3 +482,68 @@ void test('a command without a reply is reported and never sent again', async ()
     await profile.close();
   }
 });
+
+void test('a group of host tools that is off is refused before anything runs', async () => {
+  const server = fakeServer();
+  const config = parseAgentConfig({
+    panel: 'https://panel.example.test',
+    servers: [
+      {
+        serverId: 'island',
+        secret,
+        profile: 'rust',
+        game: 'rust',
+        rconPort: 28016,
+        rconPassword: password,
+        tools: { server: true, mods: false },
+      },
+    ],
+  });
+  const entry = config.servers[0]!;
+  if (entry.profile !== 'rust') throw new Error('not a Rust entry');
+  const profile = createRustProfile(entry, {
+    session: { connect: server.connect, commandTimeoutMs: 200 },
+    settleMs: 1,
+    // No host settings file exists there, so an allowed request stops at it.
+    host: {
+      settingsFile: '/nonexistent/hosts/island.json',
+      stateDirectory: '/nonexistent/state',
+    },
+    ...(entry.tools ? { tools: entry.tools } : {}),
+  });
+  const host = (method: 'GET' | 'POST', path: string, body?: unknown) =>
+    profile
+      .handle({
+        id: `h${(sequence += 1)}`,
+        method,
+        path,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        expiresAt: Date.now() + 30_000,
+      } as AgentCommand)
+      .then((response) => Buffer.from(response.body ?? '').toString('utf8'));
+  try {
+    for (const text of [
+      await host('POST', '/native/v1/host/command', {
+        action: 'install-plugin',
+        name: 'Vanish',
+      }),
+      await host('POST', '/native/v1/host/command', {
+        action: 'install-framework',
+      }),
+      await host('GET', '/native/v1/host/plugins'),
+      await host('GET', '/native/v1/host/plugin-config?name=Vanish'),
+    ])
+      assert.match(text, /The mod tools are off on this host/);
+    // The server tools are on: these pass the switch and reach the settings file.
+    for (const text of [
+      await host('POST', '/native/v1/host/command', { action: 'start' }),
+      await host('GET', '/native/v1/host/status'),
+      await host('GET', '/native/v1/host/logs'),
+    ]) {
+      assert.doesNotMatch(text, /tools are off/);
+      assert.match(text, /Host settings missing/);
+    }
+  } finally {
+    await profile.close();
+  }
+});

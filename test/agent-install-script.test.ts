@@ -89,6 +89,8 @@ case "$1" in
         *) code=$1; shift ;;
       esac
     done
+    [ -n "$config" ] || config=$WARGUARDIAN_AGENT_HOME/agent.json
+    [ -f "$config" ] || : >"$config"
     printf '%s\n' "$code" >>"$WG_STATE/codes.log"
     { cat -- "$config"; printf 'enrolled %s\n' "$code"; } >"$config.tmp"
     mv -f -- "$config.tmp" "$config"
@@ -924,6 +926,87 @@ void test('the setup code reaches the agent on stdin, never in a command line', 
       variant,
     );
   }
+});
+
+// Without root: one folder of the account, no account and no service.
+
+void test('without root the installer puts the Agent in one folder and sets up no account or service', (context) => {
+  if (!ready(context)) return;
+  const { signer, line } = releaseKeys();
+  const asUser = { tools: { id: 'echo 1000' } };
+  const folder = mkdtempSync(join(tmpdir(), 'wg-agent-home-'));
+  const home = join(folder, 'wg');
+  const p = posixPath(home);
+  const args = [code, '--home', p, '--defaults'];
+  const installed = runInstaller(signer, line, args, {
+    ...asUser,
+    tools: {
+      ...asUser.tools,
+      // The folder is outside the sandbox by design in this case.
+      mkdir: 'exec /usr/bin/mkdir "$@"',
+      cp: 'exec /usr/bin/cp "$@"',
+      chmod: 'exec /usr/bin/chmod "$@"',
+      mv: 'exec /usr/bin/mv "$@"',
+    },
+  });
+  try {
+    assert.equal(
+      installed.status,
+      0,
+      `${installed.stdout}\n${installed.stderr}`,
+    );
+    assert.match(installed.stdout, /Checked the signature and SHA-256/);
+    assert.match(installed.stdout, /Set up arma-one \(battleye\)\./);
+    assert.match(
+      installed.stdout,
+      new RegExp(`Start it with: ${p}/warguardian-agent run --home ${p}\\n`),
+    );
+    assert.equal(
+      readFileSync(join(home, 'warguardian-agent'), 'utf8'),
+      fakeAgent,
+    );
+    assert.match(
+      readFileSync(join(home, 'agent.json'), 'utf8'),
+      new RegExp(`enrolled ${code}`),
+    );
+    assert.deepEqual(installed.codes, [code]);
+    assert.deepEqual(
+      installed.starts.map((start) => start.args),
+      [
+        'enroll --code-stdin --panel https://warguardian.app --json',
+        // The walkthrough of the tools, for the server set up now.
+        'setup --server arma-one --defaults',
+      ],
+    );
+    for (const tool of [
+      'useradd',
+      'runuser',
+      'systemctl',
+      'setfacl',
+      'install',
+    ])
+      assert.ok(
+        !installed.commands.some((command) => command.tool === tool),
+        tool,
+      );
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+void test('as root the installer refuses --home and --run', (context) => {
+  if (!ready(context)) return;
+  const { signer, line } = releaseKeys();
+  for (const args of [['--home', '/srv/warguardian'], ['--run']]) {
+    const run = runInstaller(signer, line, [code, ...args]);
+    assert.equal(run.status, 2, run.stderr);
+    assert.match(run.stderr, /Use --home and --run without root/);
+    assert.deepEqual(run.urls, []);
+    assert.deepEqual(hostChanges(run), []);
+  }
+  const relative = runInstaller(signer, line, [code, '--home', 'wg']);
+  assert.equal(relative.status, 2, relative.stderr);
+  assert.match(relative.stderr, /Pass a full folder path after --home/);
 });
 
 void test('without a code and a terminal, or with a code file others can read, the installer stops', (context) => {

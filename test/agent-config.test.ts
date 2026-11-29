@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import { agentConfigFileSchema } from '../protocol/agent-protocol';
+import { main, takeHome } from '../src/main';
 import {
+  agentConfigFile,
   agentLocations,
   loadServers,
   panelOrigin,
@@ -301,6 +310,36 @@ void test('default locations follow the platform', () => {
   );
 });
 
+void test('WARGUARDIAN_AGENT_HOME puts the settings and the state in one folder', () => {
+  assert.deepEqual(
+    agentLocations('linux', {
+      WARGUARDIAN_AGENT_HOME: '/srv/warguardian',
+    }),
+    {
+      configFile: '/srv/warguardian/agent.json',
+      stateDirectory: '/srv/warguardian/state',
+    },
+  );
+  assert.deepEqual(
+    agentLocations('win32', {
+      ProgramData: 'C:\\ProgramData',
+      WARGUARDIAN_AGENT_HOME: 'C:\\servers\\wg',
+    }),
+    {
+      configFile: 'C:\\servers\\wg\\agent.json',
+      stateDirectory: 'C:\\servers\\wg\\state',
+    },
+  );
+  assert.deepEqual(agentLocations('linux', { WARGUARDIAN_AGENT_HOME: ' ' }), {
+    configFile: '/etc/warguardian/agent.json',
+    stateDirectory: '/var/lib/warguardian-agent',
+  });
+  assert.throws(
+    () => agentLocations('linux', { WARGUARDIAN_AGENT_HOME: 'warguardian' }),
+    /WARGUARDIAN_AGENT_HOME must be an absolute path/,
+  );
+});
+
 void test('the file keeps the first server at the top level in the form the installer expects', async () => {
   await withDirectory(async (directory) => {
     const file = join(directory, 'agent.json');
@@ -336,5 +375,70 @@ void test('the file keeps the first server at the top level in the form the inst
       (await readAgentConfig(file))?.servers.map((server) => server.serverId),
       ['arma-one', 'squad-one'],
     );
+  });
+});
+
+void test('--home is taken from any position and names the folder', () => {
+  const env: Record<string, string | undefined> = {};
+  assert.deepEqual(takeHome(['run', '--home', '/srv/warguardian'], env), [
+    'run',
+  ]);
+  assert.equal(env.WARGUARDIAN_AGENT_HOME, '/srv/warguardian');
+  assert.deepEqual(
+    takeHome(['--home', '/srv/wg', 'enroll', '--code-stdin'], env),
+    ['enroll', '--code-stdin'],
+  );
+  assert.equal(env.WARGUARDIAN_AGENT_HOME, '/srv/wg');
+  assert.deepEqual(takeHome(['version'], env), ['version']);
+  assert.throws(() => takeHome(['run', '--home'], {}), /folder after --home/);
+  assert.throws(
+    () => takeHome(['run', '--home', '--config'], {}),
+    /folder after --home/,
+  );
+});
+
+void test('config prints the files and what is on for each server, without the secret', async () => {
+  await withDirectory(async (directory) => {
+    const file = join(directory, 'agent.json');
+    await writeAgentConfig(
+      file,
+      parseAgentConfig({
+        panel: 'https://panel.example.com',
+        serverId: 'server-one',
+        secret,
+        profile: 'rust',
+        game: 'rust',
+      }),
+    );
+    const lines: string[] = [];
+    const log = mock.method(console, 'log', (line: string) => {
+      lines.push(line);
+    });
+    const io = { privileged: async () => false };
+    try {
+      assert.equal(await main(['config', '--config', file], io), 0);
+      await mkdir(join(directory, 'hosts'));
+      await writeFile(join(directory, 'hosts', 'server-one.json'), '{}');
+      assert.equal(await main(['config', '--config', file], io), 0);
+      const off = parseAgentConfig({
+        ...agentConfigFile((await readAgentConfig(file))!),
+        tools: { server: true, mods: false },
+      });
+      await writeAgentConfig(file, off);
+      assert.equal(await main(['config', '--config', file], io), 0);
+    } finally {
+      log.mock.restore();
+    }
+    const text = lines.join('\n');
+    assert.equal(text.includes(secret), false);
+    assert.match(text, /Settings\s+.*agent\.json/);
+    assert.match(text, /WarGuardian\s+https:\/\/panel\.example\.com/);
+    const servers = lines.filter((line) => line.startsWith('server-one'));
+    assert.match(
+      servers[0]!,
+      /rust {2}server tools off \(no host settings file\) {2}mod tools off \(no host settings file\) {2}.*server-one\.json/,
+    );
+    assert.match(servers[1]!, /server tools on {2}mod tools on {2}/);
+    assert.match(servers[2]!, /server tools on {2}mod tools off {2}/);
   });
 });
