@@ -268,6 +268,7 @@ export const nativeRelayPaths = Object.freeze({
   op: '/native/v1/op',
   events: '/native/v1/events',
   identity: '/native/v1/identity',
+  positions: '/native/v1/positions',
 });
 
 const nativeFeedPath =
@@ -329,7 +330,9 @@ function nativeRelayCommandAllowed(verb: string, path: string) {
     return path === nativeRelayPaths.op || path === nativeHostCommandPath;
   return (
     verb === 'GET' &&
-    (nativeFeedPath.test(path) || nativeHostReadPath.test(path))
+    (nativeFeedPath.test(path) ||
+      path === nativeRelayPaths.positions ||
+      nativeHostReadPath.test(path))
   );
 }
 
@@ -878,6 +881,43 @@ export const nativeIdentityFeedSchema = z
   })
   .strict()
   .meta({ id: 'nativeAgentIdentityFeed' });
+
+/**
+ * `GET /native/v1/positions`: the newest position of each player the DayZ
+ * admin log names, and what the server's files say about its world. The
+ * agent keeps no earlier position. Every time is on the agent's clock, and
+ * `readAt` is that clock at the read, so the age of a position needs no
+ * other clock.
+ */
+export const nativePositionsSchema = z
+  .object({
+    world: z
+      .string()
+      .regex(/^[a-z0-9_-]{1,64}$/)
+      .nullable(),
+    /** The world's edge length in metres. */
+    worldSize: z.number().int().min(1024).max(81_920).nullable(),
+    adminLog: z.boolean().nullable(),
+    playerList: z.boolean().nullable(),
+    readAt: z.number().int().positive(),
+    playerListAt: z.number().int().positive().nullable(),
+    players: z
+      .array(
+        z
+          .object({
+            id: z.string().regex(/^[A-Za-z0-9_-]{43}=$/),
+            name: z.string().min(1).max(128),
+            east: z.number().min(-100_000).max(100_000),
+            north: z.number().min(-100_000).max(100_000),
+            dead: z.boolean(),
+            at: z.number().int().positive(),
+          })
+          .strict(),
+      )
+      .max(256),
+  })
+  .strict()
+  .meta({ id: 'nativeAgentPositions' });
 
 // Enrollment
 

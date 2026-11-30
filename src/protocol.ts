@@ -19,6 +19,7 @@ import {
   battleyeOperationSchema,
   nativeEventFeedSchema,
   nativeIdentityFeedSchema,
+  nativePositionsSchema,
   nativeErrorCodes,
   nativeOperationMaxBytes,
   nativeOperationResultSchema,
@@ -137,6 +138,8 @@ export const nativeEventFeed = nativeEventFeedSchema;
 export type NativeEventFeed = z.infer<typeof nativeEventFeedSchema>;
 export const nativeIdentityFeed = nativeIdentityFeedSchema;
 export type NativeIdentityFeed = z.infer<typeof nativeIdentityFeedSchema>;
+export const nativePositions = nativePositionsSchema;
+export type NativePositions = z.infer<typeof nativePositionsSchema>;
 
 /** An opaque feed position. */
 export const nativeCursor = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);

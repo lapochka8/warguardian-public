@@ -39,6 +39,9 @@ Agent.
   itself. On Rust it also sends the server tools of WarGuardian, such as
   plugin reloads, permissions and server settings, each from a fixed form.
 - Checks the target player and sends the command in the same RCON login.
+- On DayZ, reads player positions from the server admin log (`.ADM`) for
+  the staff player map. It keeps only the newest position of each player, in
+  memory, and sends it when WarGuardian asks.
 - Authenticates every request with the server secret and checks every
   response.
 - Installs a new version only when the manifest that WarGuardian signs and
@@ -54,6 +57,9 @@ Agent.
 - It opens no listening port and forwards no other traffic.
 - It sends no password to WarGuardian. From Arma 3 and DayZ server logs
   (`.rpt`) it sends only the name and Steam ID of each joining player.
+  From the DayZ admin log it sends only each player's name, DayZ ID,
+  newest position and whether the player is dead. It also sends the map
+  name, the map size and whether the admin log and its player list are on.
   Files and logs leave the host only through the game host tools below.
 - It does not change game configuration, except through the Arma Reforger,
   Arma 3, DayZ and Rust host tools that you use in WarGuardian.
@@ -413,6 +419,16 @@ ExecStart=/opt/warguardian-agent/current/warguardian-agent run
 Its environment file keeps working unchanged. The installer reports an Arma
 Reforger code and leaves the shared service stopped when it has no other
 server.
+
+## DayZ player map
+
+The map needs the DayZ admin log. Start the server with `-adminlog` and
+set `adminLogPlayerList = 1` in `serverDZ.cfg`. The server then writes
+every player's position each five minutes. Hits, kills and building write
+a position sooner.
+
+The Agent reads the newest `.ADM` file in the profiles folder, the
+`logDirectory` of the server in the Agent configuration.
 
 ## Arma 3 and DayZ hosts
 
