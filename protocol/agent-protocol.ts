@@ -208,6 +208,7 @@ export const agentProfiles = [
   'battleye',
   'squad-family',
   'rust',
+  'project-zomboid',
 ] as const;
 export const agentProfileSchema = z.enum(agentProfiles);
 export type AgentProfile = z.infer<typeof agentProfileSchema>;
@@ -223,6 +224,7 @@ export const agentGameIds = [
   'arma3',
   'dayz',
   'rust',
+  'project-zomboid',
 ] as const;
 /**
  * The games an agent reports from its host. The agent keeps its Squad family
@@ -281,7 +283,7 @@ const nativeFeedPath =
  */
 export const nativeHostCommandPath = '/native/v1/host/command';
 const nativeHostReadPath =
-  /^\/native\/v1\/host\/(?:status|config|backups|mods|plugins|admins|map\?offset=\d{1,9}|plugin-config\?name=[A-Za-z0-9_]{1,80}|logs(?:\?name=[A-Za-z0-9_.%-]{1,480})?)$/;
+  /^\/native\/v1\/host\/(?:status|config|backups|mods|plugins|admins|memory|map\?offset=\d{1,9}|plugin-config\?name=[A-Za-z0-9_]{1,80}|logs(?:\?name=[A-Za-z0-9_.%-]{1,480})?)$/;
 /**
  * The host actions the relay passes to the Agent. It must list every action
  * of `bohemiaHostCommand`; a test compares the two.
@@ -325,6 +327,24 @@ export const nativeRustHostActions: ReadonlySet<string> = new Set([
   'upload-plugin',
 ]);
 
+/**
+ * The host actions of a Project Zomboid server that the relay passes as
+ * well. It must list every action of `zomboidAgentActions`; a test compares
+ * the two.
+ */
+export const nativeZomboidHostActions: ReadonlySet<string> = new Set([
+  'start',
+  'stop',
+  'restart',
+  'update',
+  'save-config',
+  'set-memory',
+  'wipe',
+  'backup',
+  'restore',
+  'remove-backup',
+]);
+
 function nativeRelayCommandAllowed(verb: string, path: string) {
   if (verb === 'POST')
     return path === nativeRelayPaths.op || path === nativeHostCommandPath;
@@ -345,8 +365,9 @@ function nativeHostBodyAllowed(body: string | undefined) {
       !!value &&
       typeof value === 'object' &&
       !Array.isArray(value) &&
-      [nativeHostActions, nativeRustHostActions].some((actions) =>
-        actions.has(String((value as { action?: unknown }).action)),
+      [nativeHostActions, nativeRustHostActions, nativeZomboidHostActions].some(
+        (actions) =>
+          actions.has(String((value as { action?: unknown }).action)),
       )
     );
   } catch {
@@ -432,7 +453,15 @@ export const nativeTextLimits = Object.freeze({
   squadMessage: { maxChars: 300, maxBytes: 900 },
   rustReason: { maxChars: 128, maxBytes: 512 },
   rustMessage: { maxChars: 256, maxBytes: 1_024 },
+  zomboidReason: { maxChars: 200, maxBytes: 600 },
+  zomboidMessage: { maxChars: 300, maxBytes: 900 },
 });
+/**
+ * Quotes and backslashes change how a Project Zomboid console line splits
+ * and `;` may start another statement. The console reads flags from the
+ * arguments, so a hyphen at the start or after a space is refused too.
+ */
+export const zomboidForbiddenText = /["\\;]|(?:^|\s)-/u;
 /** Characters that could end a quoted Rust console value or start a command. */
 export const rustForbiddenText = /["\\;]/u;
 /** Characters the Squad family console can read as a command separator. */
@@ -707,9 +736,143 @@ export const rustOperationSchema = z.discriminatedUnion('op', [
     .strict(),
 ]);
 
+const zomboid = { profile: z.literal('project-zomboid') };
+const zomboidReason = gameText(
+  nativeTextLimits.zomboidReason.maxChars,
+  nativeTextLimits.zomboidReason.maxBytes,
+  zomboidForbiddenText,
+);
+const zomboidMessage = gameText(
+  nativeTextLimits.zomboidMessage.maxChars,
+  nativeTextLimits.zomboidMessage.maxBytes,
+  zomboidForbiddenText,
+);
+/** A server account name. It never starts with a hyphen. */
+const zomboidUser = z.string().regex(/^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,63}$/);
+const zomboidOptionValue = gameText(1_000, 3_000, /["\\]/u);
+
+/**
+ * Project Zomboid over its console. A player is named by the server account
+ * or by a Steam64 ID, never by a display name. A ban has no length. The
+ * server tools are typed operations too: the Agent takes no console line.
+ */
+export const zomboidOperationSchema = z.discriminatedUnion('op', [
+  z.object({ ...zomboid, op: z.literal('players') }).strict(),
+  z.object({ ...zomboid, op: z.literal('options') }).strict(),
+  z
+    .object({
+      ...zomboid,
+      op: z.literal('kickUser'),
+      user: zomboidUser,
+      reason: zomboidReason,
+    })
+    .strict(),
+  z
+    .object({
+      ...zomboid,
+      op: z.literal('banUser'),
+      user: zomboidUser,
+      reason: zomboidReason,
+    })
+    .strict(),
+  z
+    .object({ ...zomboid, op: z.literal('unbanUser'), user: zomboidUser })
+    .strict(),
+  z.object({ ...zomboid, op: z.literal('banSteamId'), steamId }).strict(),
+  z.object({ ...zomboid, op: z.literal('unbanSteamId'), steamId }).strict(),
+  z
+    .object({ ...zomboid, op: z.literal('broadcast'), message: zomboidMessage })
+    .strict(),
+  z.object({ ...zomboid, op: z.literal('save') }).strict(),
+  z
+    .object({
+      ...zomboid,
+      op: z.literal('weather'),
+      state: z.enum(['rain', 'rain-stop', 'storm', 'clear']),
+    })
+    .strict(),
+  z
+    .object({
+      ...zomboid,
+      op: z.literal('giveItem'),
+      user: zomboidUser,
+      item: z.string().regex(/^[A-Za-z0-9_]{1,20}\.[A-Za-z0-9_]{1,39}$/),
+      count: z.number().int().min(1).max(1_000),
+    })
+    .strict(),
+  z
+    .object({
+      ...zomboid,
+      op: z.literal('teleportUser'),
+      user: zomboidUser,
+      to: zomboidUser,
+    })
+    .strict(),
+  z
+    .object({
+      ...zomboid,
+      op: z.literal('godMode'),
+      user: zomboidUser,
+      on: z.boolean(),
+    })
+    .strict(),
+  z
+    .object({
+      ...zomboid,
+      op: z.literal('giveXp'),
+      user: zomboidUser,
+      skill: z.string().regex(/^[A-Za-z]{1,40}$/),
+      amount: z.number().int().min(1).max(500_000),
+    })
+    .strict(),
+  z
+    .object({
+      ...zomboid,
+      op: z.literal('spawnHorde'),
+      user: zomboidUser,
+      count: z.number().int().min(1).max(500),
+    })
+    .strict(),
+  z
+    .object({
+      ...zomboid,
+      op: z.literal('accessLevel'),
+      user: zomboidUser,
+      level: z.string().regex(/^[a-z]{1,20}$/),
+    })
+    .strict(),
+  z
+    .object({
+      ...zomboid,
+      op: z.literal('addAccount'),
+      user: zomboidUser,
+      password: z
+        .string()
+        .regex(/^[^\s"\\;\p{Cc}-][^\s"\\;\p{Cc}]{0,63}$/u)
+        .optional(),
+    })
+    .strict(),
+  z
+    .object({ ...zomboid, op: z.literal('removeAccount'), user: zomboidUser })
+    .strict(),
+  z
+    .object({
+      ...zomboid,
+      op: z.literal('setOption'),
+      key: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,59}$/),
+      value: zomboidOptionValue,
+    })
+    .strict(),
+]);
+
 /** The body of `POST /native/v1/op`. Nothing else is accepted. */
 export const nativeOperationSchema = z
-  .union([battleyeOperationSchema, squadOperationSchema, rustOperationSchema])
+  .union([
+    battleyeOperationSchema,
+    squadOperationSchema,
+    rustOperationSchema,
+    zomboidOperationSchema,
+  ])
   .meta({ id: 'nativeAgentOperation' });
 export type NativeOperation = z.infer<typeof nativeOperationSchema>;
 
@@ -798,6 +961,21 @@ export const nativeWriteOperations: ReadonlySet<NativeOperation['op']> =
     'grantGroup',
     'revokeGroup',
     'groupPlayer',
+    'kickUser',
+    'banUser',
+    'unbanUser',
+    'banSteamId',
+    'unbanSteamId',
+    'weather',
+    'giveItem',
+    'teleportUser',
+    'godMode',
+    'giveXp',
+    'spawnHorde',
+    'accessLevel',
+    'addAccount',
+    'removeAccount',
+    'setOption',
   ]);
 
 /**

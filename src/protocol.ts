@@ -26,6 +26,7 @@ import {
   nativeRelayPaths,
   squadOperationSchema,
   rustOperationSchema,
+  zomboidOperationSchema,
   type AgentCommand,
   type AgentDiscoveredServer,
   type AgentEnrollRequest,
@@ -109,6 +110,7 @@ export type AgentGameId = z.infer<typeof agentGameId>;
 export const battleyeGameIds = ['arma3', 'dayz'] as const;
 export const squadFamilyGameIds = ['squad44', 'beyond-the-wire'] as const;
 export const rustGameIds = ['rust'] as const;
+export const zomboidGameIds = ['project-zomboid'] as const;
 
 export const agentTargetIds = agentPlatforms;
 export const agentTargetId = agentPlatformSchema;
@@ -133,6 +135,8 @@ export const squadOperation = squadOperationSchema;
 export type SquadOperation = z.infer<typeof squadOperationSchema>;
 export const rustOperation = rustOperationSchema;
 export type RustOperation = z.infer<typeof rustOperationSchema>;
+export const zomboidOperation = zomboidOperationSchema;
+export type ZomboidOperation = z.infer<typeof zomboidOperationSchema>;
 export const nativeOperationResult = nativeOperationResultSchema;
 export const nativeEventFeed = nativeEventFeedSchema;
 export type NativeEventFeed = z.infer<typeof nativeEventFeedSchema>;

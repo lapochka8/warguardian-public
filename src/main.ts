@@ -47,6 +47,7 @@ import type { Prompt } from './host-setup';
 import { holdReforgerProfile } from './profile-lock';
 import { createSquadFamilyProfile } from './profiles/squad-family';
 import { createRustProfile } from './profiles/rust';
+import { createZomboidProfile } from './profiles/project-zomboid';
 import type { ProfileHandler } from './profiles/types';
 import { createWardogsProfile } from './profiles/wardogs';
 import {
@@ -106,6 +107,10 @@ async function createHandler(
       return createSquadFamilyProfile(server);
     case 'rust':
       return createRustProfile(server, host);
+    case 'project-zomboid':
+      return createZomboidProfile(server, {
+        host: bohemiaHostLocations(server.serverId, locations),
+      });
     case 'arma-reforger': {
       const { createReforgerProfile } =
         await import('./profiles/arma-reforger');

@@ -102,6 +102,7 @@ const sharedServiceProfiles: ReadonlySet<string> = new Set([
   'battleye',
   'squad-family',
   'rust',
+  'project-zomboid',
 ]);
 
 function entryFor(
@@ -161,6 +162,19 @@ function entryFor(
       const file =
         response.profile === 'battleye' ? 'battleyeConfig' : 'rconConfig';
       if (!candidate[file]) missing.push(file);
+      break;
+    }
+    case 'project-zomboid': {
+      candidate = {
+        ...base,
+        profile: 'project-zomboid',
+        ...instance?.settings,
+        game: response.gameId,
+      };
+      if (!candidate['rconPort'] && !candidate['serverConfig'])
+        missing.push('rconPort');
+      if (!candidate['rconPassword'] && !candidate['serverConfig'])
+        missing.push('rconPassword');
       break;
     }
     case 'rust': {
