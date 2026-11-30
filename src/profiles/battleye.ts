@@ -31,6 +31,11 @@ import {
   rconHost,
   readText,
 } from '../games/game-config';
+import {
+  DayzPositions,
+  readDayzWorld,
+  type DayzWorld,
+} from '../games/dayz-positions';
 import { feedText } from '../games/text';
 import {
   battleyeOperation,
@@ -42,6 +47,7 @@ import {
   type NativeEventFeed,
   type NativeIdentityFeed,
   type NativeOperationResult,
+  type NativePositions,
 } from '../protocol';
 import { EventBuffer, cursorOf } from './events';
 import { connectionReader, followNewestLog } from './log-tail';
@@ -119,6 +125,15 @@ export function createBattlEyeProfile(
     maxItems: 1_000,
     maxBytes: 256 * 1024,
   });
+  // DayZ writes player positions to the admin log (`.ADM`) of the log folder.
+  const positions = server.game === 'dayz' ? new DayzPositions() : null;
+  let world: { until: number; value: Promise<DayzWorld> } | null = null;
+  /** The server's world changes only with a restart. It is read once a minute. */
+  function dayzWorld(directory: string): Promise<DayzWorld> {
+    if (!world || Date.now() >= world.until)
+      world = { until: Date.now() + 60_000, value: readDayzWorld(directory) };
+    return world.value;
+  }
   let password = '';
 
   async function endpoint() {
@@ -155,6 +170,7 @@ export function createBattlEyeProfile(
   });
   let reconnect: NodeJS.Timeout | undefined;
   let tail: { close(): void } | undefined;
+  let positionTail: { pass(): Promise<void>; close(): void } | undefined;
   let host: Promise<BohemiaHostController> | null = null;
 
   /** The host controller, created on first use from the settings file. */
@@ -350,6 +366,18 @@ export function createBattlEyeProfile(
               });
           },
         });
+      if (positions && server.logDirectory)
+        positionTail = followNewestLog({
+          directory: server.logDirectory,
+          extension: '.adm',
+          // Enough of the current log to place players before the next list.
+          // A log that no server writes any more holds an earlier run.
+          replayBytes: 128 * 1024,
+          replayMaxAgeMs: 15 * 60_000,
+          onLine: (line, written) => positions.line(line, Date.now(), written),
+          // A new log is a new run of the server. Its players start over.
+          onSwitch: () => positions.clear(),
+        });
     },
     async close() {
       if (host)
@@ -359,6 +387,7 @@ export function createBattlEyeProfile(
         );
       clearInterval(reconnect);
       tail?.close();
+      positionTail?.close();
       session.close();
     },
     async handle(command: AgentCommand): Promise<CommandResponse> {
@@ -384,6 +413,26 @@ export function createBattlEyeProfile(
             entries: page.items,
             dropped: page.dropped,
           } satisfies NativeIdentityFeed);
+        }
+        if (
+          command.method === 'GET' &&
+          command.path === nativePaths.positions &&
+          positions
+        ) {
+          if (!server.logDirectory || !positionTail)
+            throw new AgentError(
+              503,
+              'not-configured',
+              'Set logDirectory for this server.',
+            );
+          await positionTail.pass();
+          const readAt = Date.now();
+          return jsonResponse(200, {
+            ...(await dayzWorld(server.logDirectory)),
+            readAt,
+            playerListAt: positions.playerListAt,
+            players: positions.read(readAt),
+          } satisfies NativePositions);
         }
         if (path.startsWith(bohemiaHostPaths.prefix)) {
           const resource = path.slice(bohemiaHostPaths.prefix.length);

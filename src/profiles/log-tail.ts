@@ -4,22 +4,32 @@ import { join } from 'node:path';
 /**
  * Follow the newest file with an extension in a directory and hand each new
  * complete line to `onLine`. Reading starts at the end of the file found
- * first, so earlier history is not replayed. Each pass reads at most
+ * first, so earlier history is not replayed, or `replayBytes` before that
+ * end. A file that was last written longer ago than `replayMaxAgeMs` is not
+ * replayed: its lines are from an earlier run. Each pass reads at most
  * `maxBytes`.
+ *
+ * `written` is true for a line appended since the previous pass. It is
+ * false for the replay and for the first read of a newer file. `onSwitch`
+ * runs when a newer file or a rewritten file takes over.
  */
 export function followNewestLog(options: {
   directory: string;
   extension: string;
-  onLine: (line: string) => void;
+  onLine: (line: string, written: boolean) => void;
+  onSwitch?: () => void;
   intervalMs?: number;
   maxBytes?: number;
+  replayBytes?: number;
+  replayMaxAgeMs?: number;
+  now?: () => number;
 }) {
   const maxBytes = options.maxBytes ?? 256 * 1024;
   let file: string | null = null;
   let offset = 0;
   let partial = '';
   let first = true;
-  let running = false;
+  let running: Promise<void> | null = null;
 
   async function newest(): Promise<string | null> {
     let names: string[];
@@ -42,17 +52,30 @@ export function followNewestLog(options: {
     return best ? join(options.directory, best.name) : null;
   }
 
-  async function pass() {
-    if (running) return;
-    running = true;
+  /** One read. A caller during a read waits for that read. */
+  function pass(): Promise<void> {
+    return (running ??= read().finally(() => {
+      running = null;
+    }));
+  }
+
+  async function read() {
     try {
       const current = await newest();
       if (!current) return;
-      const { size } = await fs.stat(current);
+      const { size, mtimeMs } = await fs.stat(current);
+      let written = true;
       if (current !== file || size < offset) {
+        if (!first) options.onSwitch?.();
         file = current;
-        offset = first ? size : 0;
+        const stale =
+          options.replayMaxAgeMs !== undefined &&
+          (options.now ?? Date.now)() - mtimeMs > options.replayMaxAgeMs;
+        offset = first
+          ? Math.max(0, size - (stale ? 0 : (options.replayBytes ?? 0)))
+          : 0;
         partial = '';
+        written = false;
       }
       first = false;
       if (size <= offset) return;
@@ -67,14 +90,12 @@ export function followNewestLog(options: {
         ).split(/\r?\n/);
         partial = lines.pop() ?? '';
         if (partial.length > 4096) partial = '';
-        for (const line of lines) options.onLine(line);
+        for (const line of lines) options.onLine(line, written);
       } finally {
         await handle.close();
       }
     } catch {
       // A missing or rotated file is read again on the next pass.
-    } finally {
-      running = false;
     }
   }
 
