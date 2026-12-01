@@ -9,6 +9,7 @@ import {
   battleyeGameIds,
   squadFamilyGameIds,
   rustGameIds,
+  zomboidGameIds,
 } from './protocol';
 
 export type AgentPlatform = 'linux' | 'win32';
@@ -252,18 +253,40 @@ export const rustServerConfig = z
   })
   .strict();
 
+/**
+ * Project Zomboid over local Source RCON. The password and the port come
+ * from this entry, or from the server's `.ini` when the entry names it.
+ */
+export const zomboidServerConfig = z
+  .object({
+    ...serverFields,
+    profile: z.literal('project-zomboid'),
+    game: z.enum(zomboidGameIds),
+    rconHost: ipv4.optional(),
+    rconPort: port.optional(),
+    rconPassword: z
+      .string()
+      .regex(/^[\x21-\x7e]{3,512}$/)
+      .optional(),
+    /** `Zomboid/Server/<server name>.ini` with `RCONPassword`. */
+    serverConfig: absolutePath.optional(),
+  })
+  .strict();
+
 export const serverConfig = z.discriminatedUnion('profile', [
   wardogsServerConfig,
   reforgerServerConfig,
   battleyeServerConfig,
   squadServerConfig,
   rustServerConfig,
+  zomboidServerConfig,
 ]);
 export type ServerConfig = z.infer<typeof serverConfig>;
 export type WardogsServerConfig = z.infer<typeof wardogsServerConfig>;
 export type ReforgerServerConfig = z.infer<typeof reforgerServerConfig>;
 export type BattlEyeServerConfig = z.infer<typeof battleyeServerConfig>;
 export type RustServerConfig = z.infer<typeof rustServerConfig>;
+export type ZomboidServerConfig = z.infer<typeof zomboidServerConfig>;
 export type SquadServerConfig = z.infer<typeof squadServerConfig>;
 
 /** `agent.json`. Every field added later needs a default or must be optional. */

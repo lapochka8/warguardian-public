@@ -40,6 +40,13 @@ const backupId = z.string().regex(/^[a-z0-9-]{1,80}$/);
 export const bohemiaLogName = z
   .string()
   .regex(/^[A-Za-z0-9_. -]{1,160}\.(?:rpt|log|adm|ADM|RPT|LOG)$/);
+/**
+ * The name of a log file of any game host. Arma 3, DayZ and Rust name the
+ * files above. Project Zomboid writes `.txt` files.
+ */
+export const hostLogName = z
+  .string()
+  .regex(/^[A-Za-z0-9_. -]{1,160}\.(?:rpt|log|adm|txt|ADM|RPT|LOG)$/);
 
 export const bohemiaHostCommand = z.discriminatedUnion('action', [
   z.object({ action: z.literal('start') }).strict(),
@@ -148,6 +155,11 @@ export const bohemiaHostStatus = z.object({
   /** The mod list the running process was started with differs from the saved one. */
   restartPending: z.boolean(),
   platform: z.enum(['linux', 'win32']),
+  /**
+   * The branch a game update installs, for a game with more than one. An
+   * earlier Agent sends none.
+   */
+  updateBranch: z.string().max(40).nullable().optional(),
 });
 export type BohemiaHostStatus = z.infer<typeof bohemiaHostStatus>;
 
@@ -159,7 +171,7 @@ export const bohemiaHostConfig = z.object({
 export type BohemiaHostConfig = z.infer<typeof bohemiaHostConfig>;
 
 export const bohemiaLogFile = z.object({
-  name: bohemiaLogName,
+  name: hostLogName,
   kind: z.enum(['rpt', 'adm', 'log']),
   bytes: z.number().int().nonnegative(),
   modifiedAt: z.number().int().nonnegative(),
@@ -167,7 +179,7 @@ export const bohemiaLogFile = z.object({
 export const bohemiaHostLogs = z.object({
   files: z.array(bohemiaLogFile).max(50),
   /** The file read, or null when there is none. */
-  name: bohemiaLogName.nullable(),
+  name: hostLogName.nullable(),
   text: z.string().max(bohemiaLogPageMax * 2),
   truncated: z.boolean(),
 });

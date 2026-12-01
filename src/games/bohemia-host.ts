@@ -155,8 +155,16 @@ export type BohemiaHostSystem = {
   spawn: (
     file: string,
     args: readonly string[],
-    /** `output` pipes stdout and stderr, for short jobs such as SteamCMD. */
-    options: { cwd: string; detached: boolean; output?: boolean },
+    /**
+     * `output` pipes stdout and stderr, for short jobs such as SteamCMD.
+     * `env` adds variables to those of the Agent.
+     */
+    options: {
+      cwd: string;
+      detached: boolean;
+      output?: boolean;
+      env?: Readonly<Record<string, string>>;
+    },
   ) => ChildProcess;
   alive: (pid: number) => boolean;
   /** Ask the process to stop. Never a forced kill. */
@@ -174,6 +182,7 @@ export const nodeBohemiaSystem: BohemiaHostSystem = {
       shell: false,
       windowsHide: true,
       stdio: options.output ? ['ignore', 'pipe', 'pipe'] : 'ignore',
+      ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
     }),
   alive(pid) {
     try {

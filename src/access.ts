@@ -8,6 +8,7 @@ import { battleyeFileName, rustFileName } from './games/game-config';
 export type AccessEntry = { kind: 'file' | 'folder'; path: string };
 
 const squadFileName = /^rcon\.cfg$/i;
+const zomboidFileName = /^[A-Za-z0-9_-]{1,64}\.ini$/;
 
 /**
  * True for a path that a privileged installer may place on an `icacls` or
@@ -99,6 +100,8 @@ export async function rconAccessList(
       await add('file', server.rconConfig, squadFileName);
     if (server.profile === 'rust' && server.serverConfig)
       await add('file', server.serverConfig, rustFileName);
+    if (server.profile === 'project-zomboid' && server.serverConfig)
+      await add('file', server.serverConfig, zomboidFileName);
     if (server.profile !== 'battleye' || !server.battleyeConfig) continue;
     const target = server.battleyeConfig;
     const stat = await fs.stat(target).catch(() => null);

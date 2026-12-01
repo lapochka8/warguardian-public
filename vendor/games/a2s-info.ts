@@ -6,6 +6,8 @@ export const a2sInfoSchema = z.object({
   map: z.string().max(512),
   game: z.string().max(512),
   version: z.string().max(512),
+  /** The tags of the server, as the reply carries them. */
+  keywords: z.string().max(512).optional(),
   players: z.number().int().min(0).max(255),
   capacity: z.number().int().min(0).max(255),
   passworded: z.boolean(),

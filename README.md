@@ -11,11 +11,12 @@ WarGuardian, but not in a competing product.
 
 ## Supported games
 
-| Game                       | Profile         | Hosts          |
-| -------------------------- | --------------- | -------------- |
-| Arma Reforger (Beta)       | `arma-reforger` | Linux          |
-| Arma 3 (Beta), DayZ (Beta) | `battleye`      | Linux, Windows |
-| Rust (Beta)                | `rust`          | Linux, Windows |
+| Game                       | Profile           | Hosts          |
+| -------------------------- | ----------------- | -------------- |
+| Arma Reforger (Beta)       | `arma-reforger`   | Linux          |
+| Arma 3 (Beta), DayZ (Beta) | `battleye`        | Linux, Windows |
+| Rust (Beta)                | `rust`            | Linux, Windows |
+| Project Zomboid (Beta)     | `project-zomboid` | Linux, Windows |
 
 A WARDOGS server connects to WarGuardian by RCON and does not use the
 Agent.
@@ -31,6 +32,9 @@ Agent.
 - For Rust, takes the RCON port from the launch line or from
   `server/<identity>/cfg/server.cfg` of the server process. The server needs
   `+rcon.web 1`.
+- For Project Zomboid, takes the RCON port and password from the server
+  `.ini` that its entry or its host settings name. Setup does not find a
+  Project Zomboid server by itself.
 - Reads the RCON password from the game configuration on every login. The
   password never leaves the host. A Rust password set only on the launch line
   is kept in the Agent settings on this host.
@@ -38,6 +42,8 @@ Agent.
   kicking, messaging, banning and unbanning. It builds every command line
   itself. On Rust it also sends the server tools of WarGuardian, such as
   plugin reloads, permissions and server settings, each from a fixed form.
+  On Project Zomboid it sends the server tools the same way: saves, the
+  weather, server options, accounts and the actions on one player.
 - Checks the target player and sends the command in the same RCON login.
 - On DayZ, reads player positions from the server admin log (`.ADM`) for
   the staff player map. It keeps only the newest position of each player, in
@@ -60,9 +66,13 @@ Agent.
   From the DayZ admin log it sends only each player's name, DayZ ID,
   newest position and whether the player is dead. It also sends the map
   name, the map size and whether the admin log and its player list are on.
+  From the Project Zomboid log files of connections, chat and kills it
+  sends the new lines, because that server prints none of them on its
+  console.
   Files and logs leave the host only through the game host tools below.
 - It does not change game configuration, except through the Arma Reforger,
-  Arma 3, DayZ and Rust host tools that you use in WarGuardian.
+  Arma 3, DayZ, Rust and Project Zomboid host tools that you use in
+  WarGuardian.
 - The installer changes no folder permissions and no file other than the
   RCON files of the servers that you set up.
 
@@ -323,18 +333,18 @@ server sits at the top of the file and further servers in `servers`.
 }
 ```
 
-| Field      | Use                                                                |
-| ---------- | ------------------------------------------------------------------ |
-| `v`        | The file version, always `2`.                                      |
-| `panel`    | Your WarGuardian address.                                          |
-| `serverId` | The server in WarGuardian. Setup writes it.                        |
-| `secret`   | The key of this server. Setup writes it. Keep it private.          |
-| `profile`  | `battleye` (Arma 3, DayZ), `rust`, `arma-reforger` or `wardogs`.   |
-| `game`     | `arma3`, `dayz` or `rust`.                                         |
-| `instance` | The local game server that setup found.                            |
-| `servers`  | Further servers on this host, each with the server fields above.   |
-| `update`   | `{ "enabled": false }` stops self-updates.                         |
-| `tools`    | The server tools and the mod tools of this server, each on or off. |
+| Field      | Use                                                                                 |
+| ---------- | ----------------------------------------------------------------------------------- |
+| `v`        | The file version, always `2`.                                                       |
+| `panel`    | Your WarGuardian address.                                                           |
+| `serverId` | The server in WarGuardian. Setup writes it.                                         |
+| `secret`   | The key of this server. Setup writes it. Keep it private.                           |
+| `profile`  | `battleye` (Arma 3, DayZ), `rust`, `project-zomboid`, `arma-reforger` or `wardogs`. |
+| `game`     | `arma3`, `dayz`, `rust` or `project-zomboid`.                                       |
+| `instance` | The local game server that setup found.                                             |
+| `servers`  | Further servers on this host, each with the server fields above.                    |
+| `update`   | `{ "enabled": false }` stops self-updates.                                          |
+| `tools`    | The server tools and the mod tools of this server, each on or off.                  |
 
 Where the Agent finds RCON:
 
@@ -488,6 +498,48 @@ download fails with "SteamCMD has no saved login for <account>".
 A server that stops within 20 seconds of a start fails the job. After an
 apply, the mod list before it is kept, and **Revert to previous mods** links
 that list again and restarts the server if it was running.
+
+## Project Zomboid hosts
+
+Add the server to the `servers` list of the Agent settings by hand, with the
+profile `project-zomboid` and the game `project-zomboid`. The game host tools
+are off until you write a host settings file for the server, in the `hosts`
+folder named above. With that file the Agent reads the RCON port and password
+from the server `.ini`, so its entry needs neither.
+
+```json
+{
+  "serverDirectory": "/srv/pzserver",
+  "dataDirectory": "/srv/pzserver/Zomboid",
+  "serverName": "servertest",
+  "steamcmd": "/usr/games/steamcmd",
+  "branch": "stable",
+  "autoRestart": true,
+  "launchArguments": ["-port 16261"]
+}
+```
+
+`serverDirectory` holds `ProjectZomboid64.json`. `dataDirectory` is the
+`Zomboid` folder with `Server`, `Saves`, `db` and `Logs`. The Agent starts
+Java itself with the options, the class path and the main class that
+`ProjectZomboid64.json` names, and sets `-servername`, `-cachedir` and
+`-statistic` itself. Each entry of `launchArguments` is one parameter and
+never passes through a shell.
+
+With the file in place, WarGuardian can start, stop and restart the server
+that it started. A stop sends `save` and `quit` first, so the world is saved.
+With `autoRestart`, a server that ends by itself is started again, at most
+three times in ten minutes. WarGuardian can update the game with SteamCMD on
+the stable or the unstable branch, and keeps the memory limit and the Java mod
+loader of `ProjectZomboid64.json` across the update. It can set the memory
+limit (`-Xmx`), edit the server `.ini` and read `server-console.txt` and the
+files in `Logs`. The passwords in the `.ini` are hidden before the file leaves
+the host.
+
+WarGuardian can also keep backups of the world, the settings files of the
+server and its database, and wipe the map or the map and the characters. A
+wipe makes a backup first. A restore keeps the world it replaces beside it as
+`<server name>.wg-previous`.
 
 ## Rust hosts
 
